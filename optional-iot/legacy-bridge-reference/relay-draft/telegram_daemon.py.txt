@@ -1,0 +1,39 @@
+import asyncio
+import socket
+import os
+from telethon import TelegramClient
+
+API_ID = 0
+API_HASH = "YOUR_TELEGRAM_API_HASH"
+PHONE = "YOUR_TELEGRAM_PHONE"
+BOT_USERNAME = "YOUR_FORCER_BOT_USERNAME"
+SOCKET_PATH = "/path/to/telegram_daemon.sock"
+
+async def handle_client(reader, writer):
+    data = await reader.read(100)
+    message = data.decode().strip()
+    print(f"Komut alindi: {message}")
+    try:
+        await client.send_message(BOT_USERNAME, message)
+        writer.write(b"ok")
+    except Exception as e:
+        writer.write(f"error: {e}".encode())
+    await writer.drain()
+    writer.close()
+
+async def main():
+    global client
+    client = TelegramClient("FORCER_DEMO_SESSION", API_ID, API_HASH)
+    await client.start(phone=PHONE)
+    print("Telegram baglandi.")
+
+    if os.path.exists(SOCKET_PATH):
+        os.remove(SOCKET_PATH)
+
+    server = await asyncio.start_unix_server(handle_client, path=SOCKET_PATH)
+    os.chmod(SOCKET_PATH, 0o666)
+    print(f"Daemon hazir: {SOCKET_PATH}")
+    async with server:
+        await server.serve_forever()
+
+asyncio.run(main())
