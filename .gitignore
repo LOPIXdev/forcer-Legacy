@@ -1,0 +1,9 @@
+/.forcer-runtime/
+/test/.forcer-*/
+.forcer-lock*
+.forcer-pending-close.json
+*.tmp
+.env
+.env.*
+*.log
+node_modules/
