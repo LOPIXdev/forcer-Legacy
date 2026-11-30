@@ -5,6 +5,9 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createForcerEngine } from "./software/openclaw/extensions/forcer-router/engine.js";
 import { withWorkspaceLock } from "./software/openclaw/extensions/forcer-router/workspace-lock.js";
+import { createCoach } from "./local/coach.mjs";
+import { createEsp32Simulator, esp32Status } from "./local/esp32-simulator.mjs";
+import { pollTelegram, readTelegramConfig } from "./local/telegram.mjs";
 
 const runtime = fileURLToPath(new URL("./.forcer-runtime", import.meta.url));
 const fixture = fileURLToPath(new URL("./test/fixtures/MEMORY.md", import.meta.url));
@@ -50,10 +53,24 @@ async function prepareStore(name, reset) {
   return store;
 }
 
-async function show(engine, command) {
-  const result = await engine.dispatch(command);
+async function show(coach, device, command) {
+  const [prefix, button, eventId, ...extra] = command.trim().split(/\s+/);
+  if (prefix === "esp32") {
+    if (!button) console.log(esp32Status(await device.status()));
+    else if (extra.length) console.log("Kullanım: esp32 <mola|devam|bitir|hgb> [olay-kimliği]");
+    else {
+      const result = await device.press(button, eventId);
+      console.log(result.text);
+      console.log(esp32Status(result.state, result.tracks));
+      if (result.failed) process.exitCode = 1;
+    }
+    return !process.exitCode;
+  }
+
+  const result = await coach(command);
   if (result.failed) process.exitCode = 1;
-  console.log(result.handled ? result.text : "Komut tanınmadı.");
+  console.log(result.text);
+  if (result.state && result.beforeState !== result.state) console.log(esp32Status(result.state));
   return !result.failed;
 }
 
@@ -64,22 +81,27 @@ async function replay() {
     workspaceDir: store,
     now: () => new Date(Date.UTC(2026, 0, 12, 7, minute)),
   });
+  const coach = createCoach(engine);
+  const device = createEsp32Simulator(engine);
   for (const [at, command] of [
-    [0, "başladım Ornek Ders"], [25, "mola"], [30, "devam"], [50, "bitti"],
-    [50, "kısa rapor"], [51, "günü bitirdim"],
+    [0, "esp32"], [0, "başladım Ornek Ders"], [0, "başladım Ornek Ders"],
+    [25, "esp32 mola b1"], [26, "esp32 bitir b2"], [30, "esp32 devam b3"],
+    [31, "esp32 mola b1"], [50, "bitti"], [50, "rapor"],
+    [51, "günü bitirdim"], [52, "günü bitirdim"], [53, "esp32 hgb b4"],
   ]) {
     minute = at;
     console.log("> " + command);
-    if (!await show(engine, command)) return;
+    if (!await show(coach, device, command)) return;
   }
   console.log("Kayıtlar: " + store);
 }
 
 async function main([mode, ...extra]) {
-  if (extra.length || ![undefined, "reset", "replay"].includes(mode)) {
-    throw new Error("Kullanım: node local-forcer.mjs [reset|replay]");
+  if (extra.length || ![undefined, "reset", "replay", "telegram"].includes(mode)) {
+    throw new Error("Kullanım: node local-forcer.mjs [reset|replay|telegram]");
   }
   if (mode === "replay") return replay();
+  const telegramConfig = mode === "telegram" ? readTelegramConfig(process.env) : null;
   const store = await prepareStore("local", mode === "reset");
   if (mode === "reset") {
     console.log("Örnek çalışma alanı sıfırlandı: " + store);
@@ -87,11 +109,29 @@ async function main([mode, ...extra]) {
   }
 
   const engine = createForcerEngine({ workspaceDir: store });
+  const coach = createCoach(engine);
+  if (telegramConfig) {
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    process.once("SIGINT", cancel);
+    try {
+      console.log("FORCER Telegram Bot API modu. Yerel, deterministik koç.");
+      await pollTelegram({ config: telegramConfig, respond: coach, signal: stop.signal });
+    } finally {
+      process.off("SIGINT", cancel);
+    }
+    return;
+  }
+
+  const device = createEsp32Simulator(engine);
   const terminal = Boolean(process.stdin.isTTY);
   const input = createInterface({ input: process.stdin, output: process.stdout, terminal, prompt: "FORCER > " });
-  if (terminal) input.prompt();
+  if (terminal) {
+    console.log("FORCER — yerel, deterministik koç. “yardım” veya “esp32” yaz.");
+    input.prompt();
+  }
   for await (const command of input) {
-    if (command.trim()) await show(engine, command);
+    if (command.trim()) await show(coach, device, command);
     if (terminal) input.prompt();
   }
 }

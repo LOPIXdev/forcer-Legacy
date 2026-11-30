@@ -1018,20 +1018,27 @@ export function createForcerEngine({
   };
   let pending = Promise.resolve();
 
-  async function dispatch(text) {
+  function runInWorkspace(operation) {
+    const next = pending.then(() => withWorkspaceLock(store, async () => {
+      await recoverClose(config);
+      const memoryText = await fs.readFile(config.memoryPath, "utf8");
+      return operation(readMemoryState(memoryText), memoryText);
+    }));
+    pending = next.catch(() => {});
+    return next;
+  }
+
+  async function dispatch(text, { includeState = false } = {}) {
     for (const [parse, run, errorText, state] of commands) {
       const command = parse(text);
       if (!command) continue;
-      const operation = pending.then(() => withWorkspaceLock(store, async () => {
-        await recoverClose(config);
-        const memoryText = await fs.readFile(config.memoryPath, "utf8");
-        const lines = readMemoryState(memoryText);
-        const clock = getClock(timezone, now());
-        return run({ ...config, ...clock, memoryText }, lines, { ...command, state });
-      }));
-      pending = operation.catch(() => {});
       try {
-        return await operation;
+        return await runInWorkspace(async (lines, memoryText) => {
+          const beforeState = includeState ? requireField(lines, "session_durumu") : undefined;
+          const clock = getClock(timezone, now());
+          const result = await run({ ...config, ...clock, memoryText }, lines, { ...command, state });
+          return includeState ? { ...result, beforeState, state: requireField(lines, "session_durumu") } : result;
+        });
       } catch (error) {
         onError(error);
         return { ...reply(errorText + " Kisa bir sure sonra tekrar dene."), failed: true };
@@ -1040,6 +1047,10 @@ export function createForcerEngine({
     return { handled: false };
   }
 
-  return { dispatch };
+  function getSessionState() {
+    return runInWorkspace((lines) => requireField(lines, "session_durumu"));
+  }
+
+  return { dispatch, getSessionState };
 }
 
